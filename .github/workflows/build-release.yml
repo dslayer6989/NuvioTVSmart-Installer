@@ -22,8 +22,6 @@ jobs:
         include:
           - os: windows-latest
             build_cmd: npm run dist:win
-          - os: macos-latest
-            build_cmd: npm run dist:mac
           - os: ubuntu-latest
             build_cmd: npm run dist:linux
     runs-on: ${{ matrix.os }}
