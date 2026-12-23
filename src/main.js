@@ -15,6 +15,7 @@ const JSZip = require("jszip");
 const forge = require("node-forge");
 const { DOMParser, XMLSerializer } = require("@xmldom/xmldom");
 const { Signature, SamsungCertificateCreator } = require("tizen");
+const { validateSamsungPluginWebServicePackage } = require("./samsungWgtContract");
 
 const configPath = path.join(__dirname, "..", "installer.config.json");
 const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
@@ -1697,116 +1698,6 @@ async function validateSamsungEngineFsWebServicePackage(event, packagePath) {
   emit(event, { type: "info", text: "Samsung WGT includes the local Tizen P2P Web Service." });
 }
 
-async function validateSamsungPluginWebServicePackage(event, packagePath) {
-  const zip = await JSZip.loadAsync(fs.readFileSync(packagePath));
-  const configFile = zip.files["config.xml"];
-  const mainFile = zip.files["main.js"];
-  if (!configFile || !mainFile || mainFile.dir) {
-    throw new Error("Invalid Samsung WGT: config.xml and main.js are required for local Tizen services.");
-  }
-
-  const mainJs = await mainFile.async("string");
-  const pluginBridgePath = "services/tizen/wrt-service-bridge.js";
-  const pluginServiceEntry = zip.files[tizenPluginServicePath];
-  const pluginHttpEntry = zip.files[tizenPluginServiceSourcePath];
-  const pluginBridgeEntry = zip.files[pluginBridgePath];
-  const hasPluginFiles = [pluginServiceEntry, pluginHttpEntry].some(
-    (entry) => entry && !entry.dir
-  );
-  const hasLegacyPluginBridge = pluginBridgeEntry && !pluginBridgeEntry.dir;
-  const pluginEnabled = /__NUVIO_TIZEN_PLUGIN_SERVICE_ENABLED__\s*=\s*true\b/.test(mainJs);
-  if (!pluginEnabled && !hasPluginFiles && !hasLegacyPluginBridge) {
-    return;
-  }
-
-  const missing = [];
-  if (!pluginServiceEntry || pluginServiceEntry.dir) {
-    missing.push(tizenPluginServicePath);
-  }
-
-  const pluginServiceSource = pluginServiceEntry && !pluginServiceEntry.dir
-    ? await pluginServiceEntry.async("string")
-    : "";
-  if (!pluginHttpEntry || pluginHttpEntry.dir) {
-    missing.push(tizenPluginServiceSourcePath);
-  }
-  if (!pluginServiceSource.includes('require("../plugin-http.cjs")')) {
-    missing.push("PluginService canonical relative plugin-http loader");
-  }
-  if (!pluginServiceSource.includes(`var DEFAULT_PORT = ${tizenPluginServicePort};`)) {
-    missing.push(`PluginService fixed port ${tizenPluginServicePort}`);
-  }
-  if (/11470|11471|FALLBACK_PORT|candidateIndex/.test(pluginServiceSource)) {
-    missing.push("PluginService fallback port logic");
-  }
-
-  const xml = await configFile.async("string");
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
-  const application = doc.getElementsByTagName("tizen:application")[0]
-    || doc.getElementsByTagNameNS("http://tizen.org/ns/widgets", "application")[0];
-  const packageId = application?.getAttribute("package") || "";
-  const pluginServiceId = packageId ? `${packageId}.PluginService` : "";
-  const features = elementsByTagName(doc, "feature", "http://www.w3.org/ns/widgets", "feature");
-  if (!features.some((feature) => feature.getAttribute("name") === "http://tizen.org/feature/web.service")) {
-    missing.push("config.xml feature http://tizen.org/feature/web.service");
-  }
-
-  const privileges = elementsByTagName(doc, "tizen:privilege", "http://tizen.org/ns/widgets", "privilege");
-  if (!privileges.some((privilege) => privilege.getAttribute("name") === "http://tizen.org/privilege/application.launch")) {
-    missing.push("config.xml privilege http://tizen.org/privilege/application.launch");
-  }
-
-  const services = elementsByTagName(doc, "tizen:service", "http://tizen.org/ns/widgets", "service");
-  const declaredPluginService = services.find((service) => {
-    const contents = elementsByTagName(service, "tizen:content", "http://tizen.org/ns/widgets", "content");
-    return service.getAttribute("id") === pluginServiceId
-      && contents.some((content) => content.getAttribute("src") === tizenPluginServicePath);
-  });
-  if (!declaredPluginService) {
-    missing.push(`config.xml tizen:service -> ${pluginServiceId || "<package>.PluginService"}`);
-  }
-
-  const indexHtml = await zip.files["index.html"]?.async("string") || "";
-  const hasInlineWrtServiceBridge = /<script\b[^>]*\btype=["']module["'][^>]*>[\s\S]*?\bimport\s+\*\s+as\s+service\s+from\s+["']wrt:service["']\s*;?/i.test(indexHtml);
-  if (!hasInlineWrtServiceBridge) {
-    missing.push("index.html wrt:service module bridge");
-  }
-  if (pluginBridgeEntry && !pluginBridgeEntry.dir) {
-    missing.push(`${pluginBridgePath} must not be packaged; use the inline wrt:service bridge`);
-  }
-  if (!/__NUVIO_TIZEN_PLUGIN_SERVICE_ENABLED__\s*=\s*true\b/.test(mainJs)) {
-    missing.push("main.js PluginService enable flag");
-  }
-  const declaredPluginServiceId = declaredPluginService?.getAttribute("id") || "";
-  if (!pluginServiceId || !mainJs.includes(JSON.stringify(pluginServiceId))) {
-    missing.push(`main.js PluginService id ${declaredPluginServiceId || pluginServiceId || "<package>.PluginService"}`);
-  }
-
-  for (const obsoletePath of [
-    "services/tizen/plugin-http.cjs",
-    "assets/libs/quickjs-emscripten-legacy.global.js",
-    "assets/libs/quickjs-emscripten-legacy.LICENSE"
-  ]) {
-    const obsoleteEntry = zip.files[obsoletePath];
-    if (obsoleteEntry && !obsoleteEntry.dir) {
-      missing.push(`${obsoletePath} must not be packaged`);
-    }
-  }
-
-  const engineFsFile = zip.files[tizenEngineFsServicePath];
-  if (engineFsFile && /require\(["']\.\/plugin-service\.js["']\)/.test(await engineFsFile.async("string"))) {
-    missing.push("independent EngineFS and PluginService lifecycles");
-  }
-
-  if (missing.length > 0) {
-    throw new Error(`Samsung WGT is missing the local Tizen Plugin Web Service contract: ${missing.join(", ")}.`);
-  }
-
-  emit(event, {
-    type: "info",
-    text: "Samsung WGT includes the canonical local Tizen Plugin Web Service contract (external helper and inline wrt:service bridge)."
-  });
-}
 
 async function normalizeSamsungPackageMetadata(event, packagePath) {
   const targetPackageId = String(config.tizen.packageId || "").trim();
@@ -1997,7 +1888,7 @@ async function prepareSamsungPackage(event, transport, packagePath, options = {}
   const metadata = await parseTizenPackageMetadata(packagePath);
   await validateSamsungPlatformVersion(event, transport, metadata.requiredVersion);
   await validateSamsungEngineFsWebServicePackage(event, packagePath);
-  await validateSamsungPluginWebServicePackage(event, packagePath);
+  await validateSamsungPluginWebServicePackage(event, packagePath, emit);
   const certificateSelection = await getSamsungCertificateCandidates(event, transport, options);
   return { packagePath, ...certificateSelection };
 }

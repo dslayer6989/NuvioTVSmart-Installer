@@ -1,13 +1,13 @@
 {
   "name": "nuvio-tv-installer",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Desktop installer for Nuvio TV webOS and Samsung Tizen builds.",
   "author": "NuvioMedia",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/renderer.js",
+    "test": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/renderer.js && node --check src/samsungWgtContract.js && node scripts/test-samsung-wgt-contract.mjs",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win --publish never",
     "dist:mac": "electron-builder --mac --publish never",
